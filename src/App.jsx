@@ -7,26 +7,39 @@ import { useState, useCallback, useEffect } from "react";
 
 async function callClaude(systemPrompt, userPrompt) {
   try {
-    const res = await fetch(typeof window !== "undefined" && window.location.hostname !== "localhost" ? "/api/claude" : "/v1/messages", {
+    const res = await fetch("/api/claude", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: "claude-sonnet-4-20250514",
-        max_tokens: 1000,
-        system: systemPrompt,
-        messages: [{ role: "user", content: userPrompt }],
+        model: "llama-3.3-70b-versatile",
+        max_tokens: 2000,
+        messages: [
+          { role: "system", content: systemPrompt + "\n\nCRITICAL: Return ONLY a raw JSON object. No markdown, no backticks, no explanation. Start with { and end with }." },
+          { role: "user", content: userPrompt }
+        ],
       }),
     });
     const data = await res.json();
-    if (data.error) throw new Error(data.error.message);
-    const raw = (data.content || []).map((b) => b.text || "").join("");
-    const cleaned = raw.replace(/```json[\s\S]*?```|```[\s\S]*?```/g, (m) =>
-      m.replace(/```json|```/g, "")
-    ).trim();
-    try { return { ok: true, data: JSON.parse(cleaned) }; } catch {
-      const match = cleaned.match(/\{[\s\S]*\}/);
-      if (match) try { return { ok: true, data: JSON.parse(match[0]) }; } catch {}
+    if (data.error) throw new Error(typeof data.error === "string" ? data.error : data.error.message || JSON.stringify(data.error));
+
+    // Handle Groq/OpenAI response format
+    const raw = data.choices?.[0]?.message?.content || "";
+
+    // Strip markdown code blocks
+    const cleaned = raw
+      .replace(/```json/gi, "")
+      .replace(/```/g, "")
+      .trim();
+
+    // Try direct parse
+    try { return { ok: true, data: JSON.parse(cleaned) }; } catch {}
+
+    // Try extracting first JSON object
+    const match = cleaned.match(/\{[\s\S]*\}/);
+    if (match) {
+      try { return { ok: true, data: JSON.parse(match[0]) }; } catch {}
     }
+
     return { ok: false, error: "JSON parse failed", raw: cleaned };
   } catch (e) {
     return { ok: false, error: e.message };
@@ -93,88 +106,28 @@ Required JSON shape:
 }
 
 async function apiGenerateSchemas(intent, design) {
+  const entityNames = design.entities?.map(e => e.name).join(", ") || "User";
+  const roles = JSON.stringify(design.permissions?.roles || ["admin", "user"]);
   return callClaude(
-    `You are a schema generation engine. Generate cross-consistent schemas from intent and system design. Return ONLY valid JSON.
+    `You are a schema generation engine. Return ONLY a raw JSON object with exactly these 4 keys: dbSchema, apiSchema, uiSchema, authSchema. No markdown, no backticks, no explanation.
 
-Required JSON shape:
-{
-  "dbSchema": {
-    "tables": [
-      {
-        "name": "string",
-        "columns": [
-          {"name":"string","type":"string","nullable":false,"primaryKey":false,"foreignKey":null,"defaultValue":null}
-        ],
-        "indexes": ["string"],
-        "constraints": ["string"]
-      }
-    ]
-  },
-  "apiSchema": {
-    "openapi": "3.0.0",
-    "info": {"title":"string","version":"1.0.0"},
-    "paths": {
-      "/example": {
-        "post": {
-          "summary": "string",
-          "tags": ["string"],
-          "requestBody": {"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"field":{"type":"string"}}}}}},
-          "responses": {"200":{"description":"Success"},"401":{"description":"Unauthorized"}}
-        }
-      }
-    }
-  },
-  "uiSchema": {
-    "pages": [
-      {
-        "name": "string",
-        "route": "string",
-        "layout": "string",
-        "components": [{"type":"string","dataSource":"string","props":{}}],
-        "requiresAuth": true,
-        "allowedRoles": ["string"]
-      }
-    ]
-  },
-  "authSchema": {
-    "strategy": "jwt|session|oauth",
-    "tokenExpiry": "string",
-    "refreshEnabled": true,
-    "oauthProviders": ["string"],
-    "passwordPolicy": {"minLength":8,"requireSpecial":true,"requireNumbers":true},
-    "mfaSupported": false,
-    "rules": [{"path":"string","method":"string","roles":["string"]}]
-  }
-}`,
-    `Generate schemas for: intent=${JSON.stringify(intent)}, design summary: entities=${design.entities?.length}, endpoints=${design.apiEndpoints?.length}, roles=${JSON.stringify(design.permissions?.roles)}`
+Shape:
+{"dbSchema":{"tables":[{"name":"string","columns":[{"name":"string","type":"string","nullable":false,"primaryKey":false,"foreignKey":null,"defaultValue":null}],"indexes":[],"constraints":[]}]},"apiSchema":{"openapi":"3.0.0","info":{"title":"string","version":"1.0.0"},"paths":{"/path":{"post":{"summary":"string","tags":["string"],"responses":{"200":{"description":"Success"}}}}}},"uiSchema":{"pages":[{"name":"string","route":"string","layout":"string","components":[{"type":"string","dataSource":"string","props":{}}],"requiresAuth":true,"allowedRoles":["string"]}]},"authSchema":{"strategy":"jwt","tokenExpiry":"7d","refreshEnabled":true,"oauthProviders":[],"passwordPolicy":{"minLength":8,"requireSpecial":true,"requireNumbers":true},"mfaSupported":false,"rules":[{"path":"/api/*","method":"*","roles":["user"]}]}}
+
+Keep concise: max 3 tables, 4 pages, 5 api paths.`,
+    `Generate schemas for app: ${intent.appName} type: ${intent.appType}. Entities: ${entityNames}. Roles: ${roles}. Auth: ${design.architecture?.auth || "JWT"}.`
   );
 }
 
 async function apiValidateAndRepair(intent, design, schemas) {
   return callClaude(
-    `You are a validation and repair engine for an AI software compiler. Analyze all pipeline layers for consistency, completeness, and correctness. Return ONLY valid JSON.
+    `You are a validation engine. Return ONLY a raw JSON object with exactly these keys: checks, repairs, crossConsistency, score, grade, summary, isExecutable. No markdown, no backticks.
 
-Required JSON shape:
-{
-  "checks": [
-    {"id":"string","rule":"string","layer":"intent|design|schema|cross","passed":true,"severity":"info|warn|error","detail":"string","affectedFields":["string"]}
-  ],
-  "repairs": [
-    {"id":"string","field":"string","layer":"string","issue":"string","fix":"string","applied":true}
-  ],
-  "crossConsistency": {
-    "uiMatchesApi": true,
-    "apiMatchesDb": true,
-    "authIntegrated": true,
-    "permissionsComplete": true,
-    "entitiesHaveSchemas": true
-  },
-  "score": 95,
-  "grade": "A|B|C|D|F",
-  "summary": "string",
-  "isExecutable": true
-}`,
-    `Validate all layers: appType=${intent?.appType}, clarity=${intent?.clarity}, entityCount=${design?.entities?.length}, endpointCount=${design?.apiEndpoints?.length}, tableCount=${schemas?.dbSchema?.tables?.length}, pageCount=${schemas?.uiSchema?.pages?.length}, authStrategy=${schemas?.authSchema?.strategy}`
+Shape:
+{"checks":[{"id":"string","rule":"string","layer":"intent","passed":true,"severity":"info","detail":"string","affectedFields":[]}],"repairs":[],"crossConsistency":{"uiMatchesApi":true,"apiMatchesDb":true,"authIntegrated":true,"permissionsComplete":true,"entitiesHaveSchemas":true},"score":95,"grade":"A","summary":"string","isExecutable":true}
+
+Return 3-5 checks minimum.`,
+    `Validate: appType=${intent?.appType}, clarity=${intent?.clarity}, entities=${design?.entities?.length}, endpoints=${design?.apiEndpoints?.length}, tables=${schemas?.dbSchema?.tables?.length}, pages=${schemas?.uiSchema?.pages?.length}, auth=${schemas?.authSchema?.strategy}`
   );
 }
 

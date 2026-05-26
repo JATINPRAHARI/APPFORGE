@@ -8,13 +8,12 @@ export default defineConfig(({ mode }) => {
     plugins: [react()],
     server: {
       proxy: {
-        '/v1': {
-          target: 'https://api.anthropic.com',
+        '/api/claude': {
+          target: 'https://api.groq.com',
           changeOrigin: true,
+          rewrite: () => `/openai/v1/chat/completions`,
           headers: {
-            'x-api-key': env.VITE_ANTHROPIC_KEY || '',
-            'anthropic-version': '2023-06-01',
-            'anthropic-dangerous-direct-browser-access': 'true'
+            'Authorization': `Bearer ${env.VITE_GROQ_KEY}`,
           }
         }
       }
